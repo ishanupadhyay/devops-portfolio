@@ -1,0 +1,26 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Build Docker image
+        run: docker build -t devops-portfolio .
+
+      - name: Push to Docker Hub (optional)
+        run: |
+          echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u ${{ secrets.DOCKER_USERNAME }} --password-stdin
+          docker tag devops-portfolio yourdockerhub/devops-portfolio:latest
+          docker push yourdockerhub/devops-portfolio:latest
+
+      - name: Deploy to GitHub Pages or server (optional)
+        run: echo "Deployment step here"
