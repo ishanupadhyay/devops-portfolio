@@ -1,0 +1,363 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: fastapi-app
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: fastapi-app
+    app.kubernetes.io/instance: fastapi-app
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: fastapi-localstack-gitops
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/version: "1.0.0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  # Project definition
+  project: default
+  
+  # Source configuration
+  source:
+    repoURL: https://github.com/your-org/fastapi-localstack-gitops-engine.git
+    targetRevision: main
+    path: helm/fastapi-app
+    helm:
+      valueFiles:
+        - values-production.yaml
+      values: |
+        image:
+          tag: "{{ .image.tag }}"
+        ingress:
+          enabled: true
+          hosts:
+            - host: fastapi-app.your-domain.com
+              paths:
+                - path: /
+                  pathType: Prefix
+        replicaCount: 3
+        autoscaling:
+          enabled: true
+          minReplicas: 2
+          maxReplicas: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        env:
+          - name: ENVIRONMENT
+            value: "production"
+          - name: LOG_LEVEL
+            value: "INFO"
+        localstack:
+          enabled: true
+          endpoint: "http://localstack.observability.svc.cluster.local:4566"
+        metrics:
+          enabled: true
+        persistence:
+          enabled: true
+          size: 1Gi
+        serviceMonitor:
+          enabled: true
+      parameters:
+        - name: replicaCount
+          value: "3"
+        - name: image.tag
+          value: "latest"
+        - name: service.type
+          value: "ClusterIP"
+        - name: ingress.enabled
+          value: "true"
+        - name: ingress.className
+          value: "nginx"
+        - name: resources.limits.cpu
+          value: "500m"
+        - name: resources.limits.memory
+          value: "512Mi"
+        - name: resources.requests.cpu
+          value: "100m"
+        - name: resources.requests.memory
+          value: "128Mi"
+  
+  # Destination configuration
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: fastapi-app
+  
+  # Sync policy
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - PruneLast=true
+      - PrunePropagationPolicy=foreground
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+  
+  # Ignore differences (for fields that change due to deployment)
+  ignoreDifferences:
+  - group: apps
+    kind: Deployment
+    jsonPointers:
+      - /spec/revisionHistoryLimit
+      - /spec/template/metadata/annotations
+      - /spec/template/spec/containers/0/env/0/value
+      - /spec/template/spec/containers/0/image
+      - /spec/template/spec/dnsPolicy
+      - /spec/template/spec/nodeSelector
+      - /spec/template/spec/tolerations
+      - /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/weight
+      - /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/podAffinityTerm/labelSelector/matchLabels/app.kubernetes.io/name
+      - /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/podAffinityTerm/labelSelector/matchLabels/app.kubernetes.io/instance
+      - /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/podAffinityTerm/topologyKey
+      - /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/weight
+      - /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/podAffinityTerm/labelSelector/matchExpressions/0/key
+      - /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/podAffinityTerm/labelSelector/matchExpressions/0/operator
+      - /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/podAffinityTerm/labelSelector/matchExpressions/0/values
+      - /spec/template/spec/affinity/podAntiAffinity/preferredDuringSchedulingIgnoredDuringExecution/0/podAffinityTerm/topologyKey
+  
+  # Revision history limit
+  revisionHistoryLimit: 10
+
+---
+
+# Additional Application for LocalStack
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: localstack
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: localstack
+    app.kubernetes.io/instance: localstack
+    app.kubernetes.io/component: aws-simulator
+    app.kubernetes.io/part-of: fastapi-localstack-gitops
+    app.kubernetes.io/managed-by: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  
+  source:
+    repoURL: https://github.com/localstack/localstack.git
+    targetRevision: master
+    path: localstack/infrastructure/compose
+    helm:
+      valueFiles:
+        - values.yaml
+      values: |
+        image:
+          repository: localstack/localstack
+          tag: "2.3"
+        services:
+          - s3
+          - iam
+          - sts
+          - cloudformation
+          - cloudwatch
+          - dynamodb
+          - ec2
+          - s3
+          - sqs
+          - sns
+          - lambda
+          - secretsmanager
+        resources:
+          limits:
+            cpu: 500m
+            memory: 1024Mi
+          requests:
+            cpu: 200m
+            memory: 512Mi
+        persistence:
+          enabled: true
+          size: 2Gi
+        service:
+          type: ClusterIP
+          port: 4566
+        podAnnotations:
+          prometheus.io/scrape: "true"
+          prometheus.io/port: "4566"
+          prometheus.io/path: "/_localstack/health"
+  
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: observability
+  
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+
+---
+
+# ApplicationSet for multi-environment deployment
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: fastapi-app-environments
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: fastapi-app
+    app.kubernetes.io/instance: fastapi-app-environments
+spec:
+  generators:
+  - list:
+      elements:
+      - env: development
+        cluster: dev-cluster
+        namespace: fastapi-app-dev
+        valuesFile: values-development.yaml
+        imageTag: "develop"
+      - env: staging
+        cluster: staging-cluster
+        namespace: fastapi-app-staging
+        valuesFile: values-staging.yaml
+        imageTag: "staging"
+      - env: production
+        cluster: production-cluster
+        namespace: fastapi-app-prod
+        valuesFile: values-production.yaml
+        imageTag: "latest"
+  
+  template:
+    metadata:
+      name: 'fastapi-app-{{env}}'
+      labels:
+        app.kubernetes.io/name: fastapi-app
+        environment: '{{env}}'
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/your-org/fastapi-localstack-gitops-engine.git
+        targetRevision: main
+        path: helm/fastapi-app
+        helm:
+          valueFiles:
+            - '{{valuesFile}}'
+          values: |
+            image:
+              tag: "{{ imageTag }}"
+            replicaCount: "{{ replicaCount }}"
+            environment: "{{ env }}"
+            ingress:
+              enabled: true
+              hosts:
+                - host: fastapi-app-{{ env }}.your-domain.com
+                  paths:
+                    - path: /
+                      pathType: Prefix
+            resources:
+              limits:
+                cpu: "{{ cpuLimit }}"
+                memory: "{{ memoryLimit }}"
+              requests:
+                cpu: "{{ cpuRequest }}"
+                memory: "{{ memoryRequest }}"
+            env:
+              - name: ENVIRONMENT
+                value: "{{ env }}"
+              - name: LOG_LEVEL
+                value: "{{ logLevel }}"
+      destination:
+        server: '{{cluster}}'
+        namespace: '{{namespace}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - PrunePropagationPolicy=foreground
+  
+  strategy:
+    type: Rolling
+    rollingSync:
+      steps:
+      - matchExpressions:
+        - key: environment
+          operator: In
+          values: [development, staging]
+
+---
+
+# AppProject for better resource organization
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: fastapi-app-project
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: fastapi-app-project
+spec:
+  description: FastAPI LocalStack GitOps Engine Project
+  sourceRepos:
+  - https://github.com/your-org/fastapi-localstack-gitops-engine.git
+  - https://github.com/localstack/localstack.git
+  
+  destinations:
+  - namespace: fastapi-app
+    server: https://kubernetes.default.svc
+  - namespace: fastapi-app-dev
+    server: https://dev-cluster
+  - namespace: fastapi-app-staging
+    server: https://staging-cluster
+  - namespace: fastapi-app-prod
+    server: https://production-cluster
+  - namespace: observability
+    server: https://kubernetes.default.svc
+  
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  - group: 'apps'
+    kind: Deployment
+  - group: ''
+    kind: Service
+  - group: 'networking.k8s.io'
+    kind: Ingress
+  - group: 'autoscaling'
+    kind: HorizontalPodAutoscaler
+  - group: 'monitoring.coreos.com'
+    kind: ServiceMonitor
+  
+  namespaceResourceWhitelist:
+  - group: ''
+    kind: ConfigMap
+  - group: ''
+    kind: Secret
+  - group: ''
+    kind: PersistentVolumeClaim
+  - group: ''
+    kind: ServiceAccount
+  - group: 'policy'
+    kind: PodDisruptionBudget
+  
+  roles:
+  - name: admin
+    description: Admins have full access to all applications
+    policies:
+    - p, proj:fastapi-app-project:admin, applications, *, fastapi-app-project/*, allow
+  - name: developers
+    description: Developers can manage development and staging applications
+    policies:
+    - p, proj:fastapi-app-project:developers, applications, *, fastapi-app-project/fastapi-app-development, allow
+    - p, proj:fastapi-app-project:developers, applications, *, fastapi-app-project/fastapi-app-staging, allow
+  - name: operators
+    description: Operators can manage all applications except production
+    policies:
+    - p, proj:fastapi-app-project:operators, applications, *, fastapi-app-project/*, allow
+      # except production
+    - p, proj:fastapi-app-project:operators, applications, *, fastapi-app-project/fastapi-app-production, deny

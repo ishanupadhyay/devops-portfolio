@@ -1,0 +1,66 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+  - plugin.shim.containerd.containerd.prometheus_configframe.SLOs = null
+  - plugin.shim.containerd.containerd.prometheus_configframe.frameWorkCgroupSystemName = null
+  - plugin.shim.containerd.containerd.prometheus_configframe.CgroupSystemName = null
+  - plugin.shim.containerd.containerd.prometheus_configframe.frameWorkMetricsPath = null
+
+# Setup local registry
+containerdConfigPatches:
+- |
+  [plugins."io.containerd.grpc.v1.cri".registry.mirrors."localhost:5001"]
+    endpoint = ["http://kind-registry:5000"]
+
+nodes:
+- role: control-plane
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "ingress-ready=true"
+  extraPortMappings:
+  - containerPort: 80
+    hostPort: 80
+    protocol: TCP
+  - containerPort: 443
+    hostPort: 443
+    protocol: TCP
+  - containerPort: 4566
+    hostPort: 4566
+    protocol: TCP
+    # LocalStack port
+- role: worker
+- role: worker
+
+# Feature gates for better functionality
+featureGates:
+  - "SeccompDefault=true"
+  - "GracefulNodeShutdown=true"
+
+# Kubeadm config
+kubeadmConfigPatches:
+- |
+  apiVersion: kubeadm.k8s.io/v1beta3
+  kind: ClusterConfiguration
+  networking:
+    serviceSubnet: "10.128.0.0/12"
+    podSubnet: "192.168.0.0/16"
+  controllerManager:
+    extraArgs:
+      node-monitor-period: "5s"
+      node-monitor-grace-period: "20s"
+      pod-eviction-timeout: "5s"
+      node-startup-grace-period: "10s"
+- |
+  apiVersion: kubelet.config.k8s.io/v1beta1
+  kind: KubeletConfiguration
+  maxPods: 100
+  protectKernelDefaults: true
+  seccompProfile:
+    type: RuntimeDefault
+  rollingUpdate:
+    maxUnavailable: 1
+  update:
+    maxSurge: 1

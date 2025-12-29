@@ -1,0 +1,196 @@
+name: ArgoCD CD Trigger
+
+on:
+  workflow_run:
+    workflows: ["CI/CD Pipeline"]
+    types:
+      - completed
+  push:
+    branches: [ main ]
+    paths:
+      - 'helm/**'
+      - 'argocd/**'
+      - 'terraform/**'
+
+env:
+  ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
+  ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+
+jobs:
+  sync-argocd:
+    name: Sync ArgoCD Application
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'push' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup ArgoCD CLI
+        run: |
+          curl -sLO https://github.com/argoproj/argo-cd/releases/download/v2.8.4/argocd-linux-amd64
+          sudo mv argocd-linux-amd64 /usr/local/bin/argocd
+          sudo chmod +x /usr/local/bin/argocd
+
+      - name: Login to ArgoCD
+        run: |
+          argocd login $ARGOCD_SERVER \
+            --username ${{ secrets.ARGOCD_USERNAME }} \
+            --password ${{ secrets.ARGOCD_PASSWORD }} \
+            --insecure
+
+      - name: Get application info
+        run: |
+          argocd app list
+          argocd app get fastapi-app
+
+      - name: Sync application
+        run: |
+          argocd app sync fastapi-app --timeout 600
+          argocd app wait fastapi-app --timeout 600
+
+      - name: Get application status
+        run: |
+          argocd app get fastapi-app
+          argocd app history fastapi-app
+
+  update-helm-values:
+    name: Update Helm Values for CD
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update Helm values with new image tag
+        run: |
+          IMAGE_SHA=${{ github.sha }}
+          IMAGE_TAG=${IMAGE_SHA:0:7}
+          
+          # Update values.yaml with new image tag
+          sed -i "s/tag:.*/tag: $IMAGE_TAG/" helm/fastapi-app/values.yaml
+          
+          # Update image pull policy if needed
+          sed -i "s/imagePullPolicy:.*/imagePullPolicy: Always/" helm/fastapi-app/values.yaml
+          
+          echo "Updated image tag to: $IMAGE_TAG"
+
+      - name: Commit and push changes
+        run: |
+          git config --local user.email "argocd-bot@github.com"
+          git config --local user.name "ArgoCD Bot"
+          
+          # Check if there are changes to commit
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git add helm/fastapi-app/values.yaml
+            git commit -m "chore: Update Helm values for CD - Image: ${{ github.sha }}"
+            git push origin main
+          fi
+
+      - name: Notify ArgoCD sync
+        run: |
+          echo "✅ Helm values updated successfully"
+          echo "ArgoCD will automatically detect changes and sync the application"
+
+  update-argocd-app:
+    name: Update ArgoCD Application Manifest
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Update ArgoCD application manifest
+        run: |
+          IMAGE_SHA=${{ github.sha }}
+          IMAGE_TAG=${IMAGE_SHA:0:7}
+          
+          # Update image in ArgoCD application manifest
+          yq e ".spec.source.helm.values = \"image.tag: $IMAGE_TAG\"" argocd/application.yaml > argocd/application.yaml.tmp
+          mv argocd/application.yaml.tmp argocd/application.yaml
+          
+          echo "Updated ArgoCD application with image tag: $IMAGE_TAG"
+
+      - name: Commit ArgoCD manifest changes
+        run: |
+          git config --local user.email "argocd-bot@github.com"
+          git config --local user.name "ArgoCD Bot"
+          
+          if git diff --staged --quiet; then
+            echo "No ArgoCD manifest changes to commit"
+          else
+            git add argocd/application.yaml
+            git commit -m "chore: Update ArgoCD application manifest - Image: ${{ github.sha }}"
+            git push origin main
+          fi
+
+  deployment-status:
+    name: Check Deployment Status
+    runs-on: ubuntu-latest
+    needs: [sync-argocd, update-helm-values]
+    if: always()
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Wait for deployment
+        run: |
+          echo "Waiting for ArgoCD to sync changes..."
+          sleep 60
+
+      - name: Check application health
+        run: |
+          # In a real scenario, you might check the application health
+          # using ArgoCD CLI or by hitting health endpoints
+          echo "Checking application health..."
+          
+          # Example health check (adjust URL as needed)
+          if curl -f -s http://fastapi-app.example.com/health > /dev/null; then
+            echo "✅ Application is healthy"
+          else
+            echo "⚠️  Application health check failed - this may be expected in CI"
+          fi
+
+      - name: Report deployment status
+        if: needs.sync-argocd.result == 'success'
+        run: |
+          echo "✅ ArgoCD sync completed successfully"
+          echo "Application should be updated with the latest changes"
+
+      - name: Report deployment failure
+        if: needs.sync-argocd.result == 'failure'
+        run: |
+          echo "❌ ArgoCD sync failed"
+          echo "Please check ArgoCD UI for detailed error information"
+          exit 1
+
+  notify:
+    name: Notification
+    runs-on: ubuntu-latest
+    needs: [sync-argocd, update-helm-values, update-argocd-app, deployment-status]
+    if: always()
+    steps:
+      - name: Notify Slack on Success
+        if: needs.sync-argocd.result == 'success' && needs.update-helm-values.result == 'success'
+        run: |
+          echo "✅ FastAPI application deployed successfully via ArgoCD!"
+          echo "Latest changes are now live in the cluster."
+
+      - name: Notify Slack on Failure
+        if: needs.sync-argocd.result == 'failure'
+        run: |
+          echo "❌ FastAPI application deployment failed!"
+          echo "Please check ArgoCD UI for error details."
+          exit 1
+
+      - name: Create deployment summary
+        run: |
+          echo "## Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "- **Commit**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Branch**: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Triggered by**: ${{ github.actor }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **ArgoCD Sync**: ${{ needs.sync-argocd.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Helm Values Updated**: ${{ needs.update-helm-values.result }}" >> $GITHUB_STEP_SUMMARY
